@@ -20,6 +20,13 @@ through the tunnel. Metrics, on `:9841/metrics`:
 - `bth_probe_check_success{host,check,target}`
 - `bth_probe_handshake_age_seconds{host}`: -1 means never.
 - `bth_probe_last_run_timestamp_seconds{host}`, `bth_probe_run_duration_seconds{host}`
+- `bth_probe_tunnel_rebuilds_total{host}`: times `wg0` was rebuilt (resets on restart).
+
+**Stale tunnel self-heal:** after `REBUILD_AFTER` (default 2) runs in a row with a dead
+handshake, the probe rebuilds `wg0`, which gives it a fresh UDP source port. On 2026-12-23 the
+flow got stuck on a stale NAT/relay mapping and stayed dark for 2.3 days until a restart, with
+the router and relay both healthy. A real BTH outage still fails after the rebuild, so the
+15-minute alert still fires.
 
 The Docker healthcheck only says the loop is running. A BTH outage shows up in the metrics
 and the alert, and does not restart the container.
