@@ -40,6 +40,13 @@ setup() {
 # Re-resolve the relay name: wg resolves an endpoint hostname only when it is set.
 reresolve() { wg set wg0 peer "$BTH_SERVER_PUBLIC_KEY" endpoint "$BTH_ENDPOINT"; }
 
+# A dead handshake can be a stale NAT/relay mapping: the same source port keeps being sent
+# but never answered, and reresolve keeps that socket (2026-12-23, 2.3 days dark until a
+# restart). After REBUILD_AFTER failed runs, rebuild wg0 so it gets a fresh source port.
+# A real BTH outage still fails after the rebuild, so the alert still fires.
+REBUILD_AFTER=${REBUILD_AFTER:-2}
+hs_fails=0; rebuilds=0
+
 run_once() {
   start=$(date +%s); out=/www/metrics.tmp; all=1
   {
@@ -55,7 +62,17 @@ run_once() {
   now=$(date +%s)
   if [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
   # WireGuard re-handshakes every 2 min while traffic flows; older than 5 min = dead.
-  if [ "$age" -ge 0 ] && [ "$age" -lt 300 ]; then res handshake relay 1; else res handshake relay 0; reresolve; fi
+  if [ "$age" -ge 0 ] && [ "$age" -lt 300 ]; then
+    res handshake relay 1; hs_fails=0
+  else
+    res handshake relay 0; hs_fails=$((hs_fails + 1))
+    if [ "$hs_fails" -ge "$REBUILD_AFTER" ]; then
+      log "handshake dead for $hs_fails runs: rebuilding wg0 for a fresh source port"
+      setup && rebuilds=$((rebuilds + 1)); hs_fails=0
+    else
+      reresolve
+    fi
+  fi
   for n in $DNS_NAMES; do
     a=$(dig +short +time=3 +tries=2 @"$DNS_SERVER" "$n" 2>/dev/null | tail -1)
     case "$a" in 10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*) res dns "$n" 1 ;; *) res dns "$n" 0 ;; esac
@@ -77,6 +94,9 @@ bth_probe_up{host="$HOST_LABEL"} $all
 # HELP bth_probe_handshake_age_seconds Seconds since the last WireGuard handshake (-1 = never).
 # TYPE bth_probe_handshake_age_seconds gauge
 bth_probe_handshake_age_seconds{host="$HOST_LABEL"} $age
+# HELP bth_probe_tunnel_rebuilds_total Times wg0 was rebuilt after a dead handshake.
+# TYPE bth_probe_tunnel_rebuilds_total counter
+bth_probe_tunnel_rebuilds_total{host="$HOST_LABEL"} $rebuilds
 # HELP bth_probe_last_run_timestamp_seconds When the last run finished.
 # TYPE bth_probe_last_run_timestamp_seconds gauge
 bth_probe_last_run_timestamp_seconds{host="$HOST_LABEL"} $end
